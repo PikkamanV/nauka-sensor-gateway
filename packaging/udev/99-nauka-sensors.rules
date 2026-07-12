@@ -1,0 +1,6 @@
+# OMRON 2JCIE-BU serial interface
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0590", ATTRS{idProduct}=="00d4", GROUP="nauka-sensors", MODE="0660", SYMLINK+="nauka-omron-2jciebu"
+
+# CUSTOM CO2-mini hidraw interface
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="04d9", ATTRS{idProduct}=="a052", GROUP="nauka-sensors", MODE="0660", SYMLINK+="nauka-co2mini%n"
+

@@ -1,0 +1,12 @@
+[Unit]
+Description=Register OMRON 2JCIE-BU with ftdi_sio
+Before=nauka-sensor-gateway.service
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/modprobe ftdi_sio
+ExecStart=/bin/sh -c 'echo 0590 00d4 > /sys/bus/usb-serial/drivers/ftdi_sio/new_id || true'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

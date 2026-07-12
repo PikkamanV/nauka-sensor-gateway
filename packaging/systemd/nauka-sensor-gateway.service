@@ -1,0 +1,27 @@
+[Unit]
+Description=Nauka Sensor Gateway
+After=network-online.target
+Wants=network-online.target
+After=nauka-omron-driver.service
+Wants=nauka-omron-driver.service
+
+[Service]
+Type=simple
+User=nauka-sensor-gateway
+Group=nauka-sensors
+EnvironmentFile=/etc/nauka-sensor-gateway.env
+ExecStart=/opt/nauka-sensor-gateway/venv/bin/nauka-sensor-gateway run
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
