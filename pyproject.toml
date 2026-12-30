@@ -4,20 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nauka-sensor-gateway"
-version = "0.1.0"
+version = "0.2.0"
 description = "Linux USB sensor gateway for Home Assistant MQTT Discovery"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
 dependencies = [
-  "hidapi>=0.14.0",
   "paho-mqtt>=2.1.0",
   "pyserial>=3.5",
   "python-dotenv>=1.0.0",
 ]
 
 [project.optional-dependencies]
-dev = ["mypy>=1.8", "pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
+dev = ["mypy>=1.8", "pytest>=8", "ruff>=0.5"]
 
 [project.scripts]
 nauka-sensor-gateway = "nauka_sensor_gateway.cli:main"
@@ -26,7 +25,6 @@ nauka-sensor-gateway = "nauka_sensor_gateway.cli:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
-asyncio_mode = "auto"
 pythonpath = ["src"]
 
 [tool.ruff]

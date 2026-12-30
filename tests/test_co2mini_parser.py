@@ -37,3 +37,14 @@ def test_temperature_report() -> None:
     kind, value = decode_report(_plain(0x42, raw_value))  # type: ignore[misc]
     assert kind == "temperature"
     assert value == round(raw_value / 16 - 273.15, 2)
+
+
+def test_invalid_and_unrelated_reports():
+    import pytest
+
+    from nauka_sensor_gateway.drivers.co2mini import Co2MiniProtocolError
+
+    assert decode_report(_plain(0x41, 42)) is None
+    for report in [b"", b"\0" * 8, bytes.fromhex("50028a000d000000")]:
+        with pytest.raises(Co2MiniProtocolError):
+            decode_report(report)

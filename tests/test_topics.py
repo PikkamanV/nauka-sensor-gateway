@@ -1,8 +1,15 @@
-from nauka_sensor_gateway.config import Config
-from nauka_sensor_gateway.ha.discovery import topic
+from nauka_sensor_gateway.config import Settings
+from nauka_sensor_gateway.ha.discovery import discovery
 
 
-def test_topic_generation() -> None:
-    config = Config(mqtt_base_topic="custom/base")
-    assert topic(config, "omron", "state") == "custom/base/omron/state"
-    assert topic(config, "status") == "custom/base/status"
+def topics(gateway):
+    cfg = Settings(gateway=gateway)
+    return {cfg.base + "/status"} | {
+        name
+        for topic, body in discovery(cfg)
+        for name in (topic, body["state_topic"], *body["device"]["identifiers"])
+    }
+
+
+def test_isolation():
+    assert topics("a").isdisjoint(topics("b"))

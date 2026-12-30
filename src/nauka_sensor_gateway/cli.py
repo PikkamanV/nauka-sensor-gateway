@@ -1,78 +1,45 @@
-from __future__ import annotations
-
 import argparse
-import asyncio
 import json
 import logging
 import signal
-from typing import Any
+from contextlib import closing
+from threading import Event
 
-from .config import Config
-from .drivers.co2mini import detect_co2mini_devices
-from .drivers.omron_2jciebu import detect_omron_ports
-from .mqtt import MqttClient
-from .service import GatewayService
+from dotenv import load_dotenv
 
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="nauka-sensor-gateway")
-    subcommands = parser.add_subparsers(dest="command", required=True)
-    for name, help_text in (
-        ("run", "Run the gateway service"),
-        ("detect", "List connected supported sensors"),
-        ("publish-discovery", "Publish Home Assistant discovery config"),
-    ):
-        command = subcommands.add_parser(name, help=help_text)
-        command.add_argument("--env-file", help="Path to a dotenv file")
-    return parser
-
-
-def _detect() -> int:
-    result: dict[str, Any] = {}
-    try:
-        result["omron"] = detect_omron_ports()
-    except Exception as exc:
-        result["omron_error"] = str(exc)
-        result["omron"] = []
-    try:
-        devices = detect_co2mini_devices()
-        result["co2mini"] = [
-            {key: value for key, value in item.items() if key != "raw_path"} for item in devices
-        ]
-    except Exception as exc:
-        result["co2mini_error"] = str(exc)
-        result["co2mini"] = []
-    print(json.dumps(result, indent=2, ensure_ascii=False))
-    return 0
-
-
-async def _run(config: Config) -> None:
-    service = GatewayService(config)
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(signum, lambda: asyncio.create_task(service.stop()))
-    await service.run()
-
-
-async def _publish_discovery(config: Config) -> None:
-    mqtt = MqttClient(config)
-    await mqtt.start()
-    try:
-        await mqtt.publish_discovery()
-    finally:
-        await mqtt.stop()
+from .config import Settings
+from .drivers.linux import choose, detect
+from .ha.discovery import discovery
+from .service import READERS, run
 
 
 def main() -> None:
-    args = _parser().parse_args()
-    config = Config.from_env(args.env_file)
-    logging.basicConfig(
-        level=getattr(logging, config.log_level, logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("detect", "read", "discovery", "run"))
+    parser.add_argument("--sensor", choices=READERS)
+    parser.add_argument("--env-file")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
     if args.command == "detect":
-        raise SystemExit(_detect())
-    if args.command == "run":
-        asyncio.run(_run(config))
-    elif args.command == "publish-discovery":
-        asyncio.run(_publish_discovery(config))
+        print(json.dumps(detect()))
+        return
+    try:
+        if args.env_file:
+            with open(args.env_file) as env:
+                load_dotenv(stream=env, interpolate=False)
+        stop = Event()
+        cfg = Settings.load()
+        if args.command == "discovery":
+            print(json.dumps(dict(discovery(cfg)), indent=2, ensure_ascii=False))
+        elif args.command == "read":
+            if not args.sensor:
+                parser.error("read requires --sensor")
+            path = choose(args.sensor, getattr(cfg, args.sensor))
+            with closing(READERS[args.sensor](path, cfg.interval, stop)) as stream:
+                print(json.dumps(next(stream)))
+        else:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, lambda *_: stop.set())
+            run(cfg, stop)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))

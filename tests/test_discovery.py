@@ -1,22 +1,21 @@
-from nauka_sensor_gateway.config import Config
-from nauka_sensor_gateway.ha.discovery import all_discovery, entity_discovery
-from nauka_sensor_gateway.ha.entities import OMRON_ENTITIES
+from nauka_sensor_gateway.config import Settings
+from nauka_sensor_gateway.ha.discovery import discovery
 
 
-def test_discovery_payload_has_stable_identity_and_availability() -> None:
-    config = Config(gateway_id="living_room", expire_after_seconds=45)
-    mqtt_topic, payload = entity_discovery(config, OMRON_ENTITIES[0])
-    assert (
-        mqtt_topic
-        == "homeassistant/sensor/nauka_sensor_gateway_living_room_omron_temperature/config"
-    )
-    assert payload["unique_id"] == "nauka_sensor_gateway_living_room_omron_temperature"
-    assert payload["availability_topic"] == "nauka/sensor_gateway/omron/status"
-    assert payload["expire_after"] == 45
-    assert payload["device_class"] == "temperature"
-
-
-def test_all_discovery_contains_gateway_diagnostics() -> None:
-    configs = dict(all_discovery(Config()))
-    assert "homeassistant/sensor/nauka_sensor_gateway_default_status/config" in configs
-    assert "homeassistant/sensor/nauka_sensor_gateway_default_co2mini_co2/config" in configs
+def test_device_discovery():
+    cfg = Settings()
+    gateway, omron, hid = [body for _, body in discovery(cfg)]
+    assert len(omron["components"]) == 26
+    ids = []
+    for body in [gateway, omron, hid]:
+        assert body["origin"]["name"]
+        assert body["availability"][0] == {"topic": cfg.base + "/status"}
+        for item in body["components"].values():
+            ids.append(item["unique_id"])
+            assert item["platform"] == "sensor" and item["expire_after"] == cfg.expiry
+    assert len(ids) == len(set(ids)) == 32
+    for sensor in [omron, hid]:
+        assert sensor["device"]["via_device"] == gateway["device"]["identifiers"][0]
+        assert len(sensor["availability"]) == 2 and sensor["availability_mode"] == "all"
+    assert "device_class" not in omron["components"]["eco2"]
+    assert hid["components"]["co2"]["device_class"] == "carbon_dioxide"

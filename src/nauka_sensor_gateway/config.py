@@ -1,53 +1,60 @@
-from __future__ import annotations
-
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 
-def _int(name: str, default: int) -> int:
-    return int(os.getenv(name, str(default)))
+@dataclass(frozen=True)
+class Settings:
+    host: str = "localhost"
+    port: int = 1883
+    gateway: str = "default"
+    prefix: str = "homeassistant"
+    interval: int = 10
+    expiry: int = 60
+    user: str = ""
+    password: str = field(default="", repr=False)
+    tls: bool = False
+    ca: str = ""
+    omron: str = ""
+    co2mini: str = ""
 
+    def __post_init__(self) -> None:
+        if not self.host.strip() or not 1 <= self.port <= 65535:
+            raise ValueError("invalid MQTT host or port")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", self.gateway):
+            raise ValueError("invalid gateway ID")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", self.prefix):
+            raise ValueError("invalid HA discovery prefix")
+        if self.interval < 1 or self.expiry < 2 * self.interval + 2:
+            raise ValueError("require interval >= 1 and expiry >= 2 * interval + 2")
+        if self.password and not self.user:
+            raise ValueError("MQTT password requires username")
+        if self.ca and not self.tls:
+            raise ValueError("CA requires TLS")
 
-def _float(name: str, default: float) -> float:
-    return float(os.getenv(name, str(default)))
-
-
-@dataclass(frozen=True, slots=True)
-class Config:
-    mqtt_host: str = "homeassistant.local"
-    mqtt_port: int = 1883
-    mqtt_username: str | None = None
-    mqtt_password: str | None = None
-    mqtt_client_id: str = "nauka-sensor-gateway"
-    mqtt_base_topic: str = "nauka/sensor_gateway"
-    ha_discovery_prefix: str = "homeassistant"
-    gateway_id: str = "default"
-    poll_interval_seconds: float = 10.0
-    expire_after_seconds: int = 60
-    omron_port: str | None = None
-    co2mini_path: str | None = None
-    log_level: str = "INFO"
+    @property
+    def base(self) -> str:
+        return f"nauka/v2/{self.gateway}"
 
     @classmethod
-    def from_env(cls, dotenv_path: str | None = None) -> Config:
-        try:
-            from dotenv import load_dotenv
+    def load(cls) -> "Settings":
+        def get(key: str, default: str = "") -> str:
+            return os.getenv("NAUKA_" + key, default)
 
-            load_dotenv(dotenv_path=dotenv_path)
-        except ImportError:
-            pass
+        tls = get("MQTT_TLS", "0")
+        if tls not in ("0", "1"):
+            raise ValueError("MQTT_TLS must be 0 or 1")
         return cls(
-            mqtt_host=os.getenv("NAUKA_MQTT_HOST", "homeassistant.local"),
-            mqtt_port=_int("NAUKA_MQTT_PORT", 1883),
-            mqtt_username=os.getenv("NAUKA_MQTT_USERNAME") or None,
-            mqtt_password=os.getenv("NAUKA_MQTT_PASSWORD") or None,
-            mqtt_client_id=os.getenv("NAUKA_MQTT_CLIENT_ID", "nauka-sensor-gateway"),
-            mqtt_base_topic=os.getenv("NAUKA_MQTT_BASE_TOPIC", "nauka/sensor_gateway").rstrip("/"),
-            ha_discovery_prefix=os.getenv("NAUKA_HA_DISCOVERY_PREFIX", "homeassistant").rstrip("/"),
-            gateway_id=os.getenv("NAUKA_GATEWAY_ID", "default"),
-            poll_interval_seconds=_float("NAUKA_POLL_INTERVAL_SECONDS", 10),
-            expire_after_seconds=_int("NAUKA_EXPIRE_AFTER_SECONDS", 60),
-            omron_port=os.getenv("NAUKA_OMRON_PORT") or None,
-            co2mini_path=os.getenv("NAUKA_CO2MINI_PATH") or None,
-            log_level=os.getenv("NAUKA_LOG_LEVEL", "INFO").upper(),
+            host=get("MQTT_HOST", "localhost"),
+            port=int(get("MQTT_PORT", "8883" if tls == "1" else "1883")),
+            gateway=get("GATEWAY_ID", "default"),
+            prefix=get("HA_DISCOVERY_PREFIX", "homeassistant"),
+            interval=int(get("POLL_INTERVAL_SECONDS", "10")),
+            expiry=int(get("EXPIRE_AFTER_SECONDS", "60")),
+            user=get("MQTT_USERNAME"),
+            password=get("MQTT_PASSWORD"),
+            tls=tls == "1",
+            ca=get("MQTT_CA"),
+            omron=get("OMRON_PORT"),
+            co2mini=get("CO2MINI_PATH"),
         )

@@ -5,7 +5,7 @@ Before=nauka-sensor-gateway.service
 [Service]
 Type=oneshot
 ExecStart=/sbin/modprobe ftdi_sio
-ExecStart=/bin/sh -c 'echo 0590 00d4 > /sys/bus/usb-serial/drivers/ftdi_sio/new_id || true'
+ExecStart=/bin/sh -ec 'id_file=/sys/bus/usb-serial/drivers/ftdi_sio/new_id; grep -Fqx "0590 00d4" "$$id_file" || echo 0590 00d4 > "$$id_file"'
 RemainAfterExit=yes
 
 [Install]

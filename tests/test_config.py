@@ -1,12 +1,30 @@
-from nauka_sensor_gateway.config import Config
+import pytest
+
+from nauka_sensor_gateway.config import Settings
 
 
-def test_config_from_environment(monkeypatch) -> None:
-    monkeypatch.setenv("NAUKA_MQTT_HOST", "broker.example")
-    monkeypatch.setenv("NAUKA_MQTT_PORT", "2883")
-    monkeypatch.setenv("NAUKA_OMRON_PORT", "/dev/nauka-omron-2jciebu")
-    config = Config.from_env()
-    assert config.mqtt_host == "broker.example"
-    assert config.mqtt_port == 2883
-    assert config.omron_port == "/dev/nauka-omron-2jciebu"
-    assert config.co2mini_path is None
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"gateway": "x/y"},
+        {"prefix": "#"},
+        {"interval": 0},
+        {"port": 65536},
+        {"expiry": 21},
+        {"ca": "x"},
+        {"password": "x"},
+        {"host": ""},
+    ],
+)
+def test_invalid(args):
+    with pytest.raises(ValueError):
+        Settings(**args)
+
+
+def test_env(monkeypatch):
+    monkeypatch.setenv("NAUKA_MQTT_TLS", "1")
+    monkeypatch.delenv("NAUKA_MQTT_PORT", raising=False)
+    monkeypatch.setenv("NAUKA_MQTT_USERNAME", "user")
+    monkeypatch.setenv("NAUKA_MQTT_PASSWORD", "sensitive")
+    cfg = Settings.load()
+    assert cfg.tls and cfg.port == 8883 and "sensitive" not in repr(cfg)

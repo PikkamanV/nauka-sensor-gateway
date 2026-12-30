@@ -1,101 +1,66 @@
-from __future__ import annotations
-
-from collections.abc import Iterable
+from collections.abc import Iterator
 from typing import Any
 
-from ..config import Config
+from .. import __version__
+from ..config import Settings
 from .entities import CO2MINI_ENTITIES, OMRON_ENTITIES, Entity
 
-
-def topic(config: Config, *parts: str) -> str:
-    return "/".join((config.mqtt_base_topic, *parts))
-
-
-def _device(config: Config, sensor: str) -> dict[str, Any]:
-    if sensor == "gateway":
-        return {
-            "identifiers": [f"nauka_sensor_gateway_{config.gateway_id}"],
-            "name": "Nauka Sensor Gateway",
-            "manufacturer": "PikkamanV",
-            "model": "USB Sensor Gateway",
-        }
-    names = {"omron": "OMRON 2JCIE-BU", "co2mini": "CUSTOM CO2-mini"}
-    return {
-        "identifiers": [f"nauka_sensor_gateway_{config.gateway_id}_{sensor}"],
-        "name": names[sensor],
-        "manufacturer": "OMRON" if sensor == "omron" else "CUSTOM",
-        "via_device": f"nauka_sensor_gateway_{config.gateway_id}",
-    }
+CATALOG = {
+    "gateway": (
+        "Nauka",
+        "Sensor Gateway",
+        (
+            Entity("gateway", "timestamp", "Heartbeat", device_class="timestamp", diagnostic=True),
+            Entity("gateway", "omron", "OMRON status", diagnostic=True),
+            Entity("gateway", "co2mini", "CO2-mini status", diagnostic=True),
+        ),
+    ),
+    "omron": ("OMRON", "2JCIE-BU01", OMRON_ENTITIES),
+    "co2mini": ("CUSTOM", "CO2-mini", CO2MINI_ENTITIES),
+}
 
 
-def entity_discovery(config: Config, entity: Entity) -> tuple[str, dict[str, Any]]:
-    unique_id = f"nauka_sensor_gateway_{config.gateway_id}_{entity.sensor}_{entity.key}"
-    payload: dict[str, Any] = {
+def component(entity: Entity, identifier: str, expiry: int) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "platform": "sensor",
+        "unique_id": identifier + "_" + entity.key,
         "name": entity.name,
-        "unique_id": unique_id,
-        "object_id": unique_id,
-        "state_topic": topic(config, entity.sensor, "state"),
-        "value_template": f"{{{{ value_json.{entity.key} }}}}",
-        "availability_topic": topic(config, entity.sensor, "status"),
-        "payload_available": "online",
-        "payload_not_available": "offline",
-        "expire_after": config.expire_after_seconds,
-        "device": _device(config, entity.sensor),
+        "expire_after": expiry,
+        "value_template": "{{ value_json." + entity.key + " }}",
     }
-    for key, value in (
-        ("unit_of_measurement", entity.unit),
-        ("device_class", entity.device_class),
-        ("state_class", entity.state_class),
-    ):
-        if value:
-            payload[key] = value
     if entity.diagnostic:
-        payload["entity_category"] = "diagnostic"
-    return f"{config.ha_discovery_prefix}/sensor/{unique_id}/config", payload
+        options["entity_category"] = "diagnostic"
+    if entity.unit:
+        options["unit_of_measurement"] = entity.unit
+    if entity.device_class:
+        options["device_class"] = entity.device_class
+    if entity.state_class:
+        options["state_class"] = entity.state_class
+    return options
 
 
-def _status_entity(
-    config: Config, key: str, name: str, state_topic: str, value_template: str | None = None
-) -> tuple[str, dict[str, Any]]:
-    unique_id = f"nauka_sensor_gateway_{config.gateway_id}_{key}"
-    payload: dict[str, Any] = {
-        "name": name,
-        "unique_id": unique_id,
-        "object_id": unique_id,
-        "state_topic": state_topic,
-        "availability_topic": topic(config, "status"),
-        "payload_available": "online",
-        "payload_not_available": "offline",
-        "entity_category": "diagnostic",
-        "device": _device(config, "gateway"),
-    }
-    if value_template:
-        payload["value_template"] = value_template
-    return f"{config.ha_discovery_prefix}/sensor/{unique_id}/config", payload
-
-
-def all_discovery(config: Config) -> list[tuple[str, dict[str, Any]]]:
-    entities: Iterable[Entity] = (*OMRON_ENTITIES, *CO2MINI_ENTITIES)
-    result = [entity_discovery(config, entity) for entity in entities]
-    result.extend(
-        [
-            _status_entity(config, "status", "Gateway status", topic(config, "status")),
-            _status_entity(
-                config,
-                "last_update",
-                "Gateway last update",
-                topic(config, "state"),
-                "{{ value_json.timestamp }}",
-            ),
-            _status_entity(
-                config, "omron_availability", "OMRON availability", topic(config, "omron", "status")
-            ),
-            _status_entity(
-                config,
-                "co2mini_availability",
-                "CO2-mini availability",
-                topic(config, "co2mini", "status"),
-            ),
-        ]
-    )
-    return result
+def discovery(cfg: Settings) -> Iterator[tuple[str, dict[str, Any]]]:
+    hub = "nauka_v2_" + cfg.gateway
+    for key, (maker, model, entities) in CATALOG.items():
+        identifier = hub + "_" + key
+        device: dict[str, Any] = {
+            "identifiers": [identifier],
+            "name": f"{maker} {model} {cfg.gateway}",
+            "manufacturer": maker,
+            "model": model,
+        }
+        availability = [{"topic": cfg.base + "/status"}]
+        if key != "gateway":
+            device["via_device"] = hub + "_gateway"
+            availability.append({"topic": f"{cfg.base}/{key}/status"})
+        yield (
+            f"{cfg.prefix}/device/{identifier}/config",
+            {
+                "device": device,
+                "origin": {"name": "Nauka Sensor Gateway", "sw_version": __version__},
+                "availability": availability,
+                "availability_mode": "all",
+                "state_topic": f"{cfg.base}/{key}/state",
+                "components": {e.key: component(e, identifier, cfg.expiry) for e in entities},
+            },
+        )

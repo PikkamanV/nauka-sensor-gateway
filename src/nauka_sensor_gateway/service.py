@@ -1,125 +1,111 @@
-from __future__ import annotations
-
-import asyncio
 import logging
-from collections.abc import Callable, Coroutine
-from typing import Any, Protocol
+from collections.abc import Callable
+from contextlib import closing
+from threading import Event, Lock, Thread
+from time import monotonic
 
-from .config import Config
-from .drivers.co2mini import Co2MiniDriver
-from .drivers.omron_2jciebu import OmronDriver
-from .ha.discovery import topic
-from .mqtt import MqttClient
-from .util import ExponentialBackoff, utc_now
+from .config import Settings
+from .drivers.linux import choose, co2mini, omron
+from .ha.discovery import discovery
+from .model import Sample, timestamp
+from .mqtt import Broker
 
-LOG = logging.getLogger(__name__)
-
-
-class Driver(Protocol):
-    def open(self) -> None: ...
-    def read(self) -> Any: ...
-    def close(self) -> None: ...
+READERS = {"omron": omron, "co2mini": co2mini}
 
 
-class Publisher(Protocol):
-    def set_birth_callback(self, callback: Callable[[], Coroutine[Any, Any, None]]) -> None: ...
-    async def start(self) -> None: ...
-    async def publish(
-        self, mqtt_topic: str, payload: str | dict[str, Any], *, retain: bool = False
-    ) -> None: ...
-    async def publish_discovery(self) -> None: ...
-    async def stop(self) -> None: ...
+class Latest:
+    """One slot per device, independent of network throughput."""
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.slots: dict[str, Sample | None] = dict.fromkeys(READERS)
+
+    def put(self, key: str, value: Sample | None) -> None:
+        with self.lock:
+            self.slots[key] = value
+
+    def fresh(self, now: float, expiry: int) -> dict[str, Sample | None]:
+        with self.lock:
+            return {
+                k: v if v and now - v.received < expiry else None for k, v in self.slots.items()
+            }
 
 
-class GatewayService:
-    def __init__(
-        self,
-        config: Config,
-        mqtt: Publisher | None = None,
-        omron_factory: Callable[[], Driver] | None = None,
-        co2mini_factory: Callable[[], Driver] | None = None,
-    ) -> None:
-        self.config = config
-        self.mqtt = mqtt or MqttClient(config)
-        self.omron_factory = omron_factory or (lambda: OmronDriver(config.omron_port))
-        self.co2mini_factory = co2mini_factory or (lambda: Co2MiniDriver(config.co2mini_path))
-        self.latest: dict[str, dict[str, Any]] = {}
-        self._stop = asyncio.Event()
-        self.mqtt.set_birth_callback(self.republish)
-
-    async def republish(self) -> None:
-        await self.mqtt.publish_discovery()
-        for sensor, payload in self.latest.items():
-            await self.mqtt.publish(topic(self.config, sensor, "state"), payload, retain=False)
-
-    async def _publish_availability(self, name: str, status: str) -> None:
+def collect(key: str, cfg: Settings, latest: Latest, stop: Event) -> None:
+    delay = 1
+    while not stop.is_set():
         try:
-            await asyncio.wait_for(
-                self.mqtt.publish(topic(self.config, name, "status"), status, retain=True),
-                timeout=1,
-            )
-        except TimeoutError:
-            LOG.warning("Timed out publishing %s availability: %s", name, status)
-        except Exception:
-            LOG.exception("Failed to publish %s availability: %s", name, status)
+            path = choose(key, getattr(cfg, key))
+            with closing(READERS[key](path, cfg.interval, stop)) as stream:
+                for values in stream:
+                    latest.put(key, Sample(values))
+                    delay = 1
+        except (OSError, ValueError) as exc:
+            latest.put(key, None)
+            logging.warning("%s: %s (retry in %ds)", key, exc, delay)
+            stop.wait(delay)
+            delay = min(delay * 2, 60)
 
-    async def _sensor_worker(self, name: str, factory: Callable[[], Driver]) -> None:
-        backoff = ExponentialBackoff()
-        while not self._stop.is_set():
-            driver = factory()
-            try:
-                await asyncio.to_thread(driver.open)
-                await self._publish_availability(name, "online")
-                LOG.info("%s sensor connected", name)
-                backoff.reset()
-                while not self._stop.is_set():
-                    measurement = await asyncio.to_thread(driver.read)
-                    payload = measurement.as_dict()
-                    self.latest[name] = payload
-                    await self.mqtt.publish(
-                        topic(self.config, name, "state"), payload, retain=False
-                    )
-                    await self.mqtt.publish(
-                        topic(self.config, "state"), {"timestamp": utc_now()}, retain=False
-                    )
-                    try:
-                        await asyncio.wait_for(
-                            self._stop.wait(), timeout=self.config.poll_interval_seconds
-                        )
-                    except TimeoutError:
-                        pass
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOG.exception("%s sensor unavailable; retrying", name)
-            finally:
+
+class Publisher:
+    def __init__(self, cfg: Settings, send: Callable[[str, object, bool], None]):
+        self.cfg = cfg
+        self.send = send
+        self.sent: dict[str, Sample | None] = {}
+        self.heartbeat = 0.0
+
+    def sync(self, latest: Latest, restore: bool) -> None:
+        cfg = self.cfg
+        if restore:
+            for topic, body in discovery(cfg):
+                self.send(topic, body, True)
+        now = monotonic()
+        current = latest.fresh(now, cfg.expiry)
+        changed = restore
+        status = {}
+        for key, sample in current.items():
+            base = f"{cfg.base}/{key}"
+            status[key] = "online" if sample else "offline"
+            if restore or bool(sample) != bool(self.sent.get(key)):
+                self.send(base + "/status", status[key], True)
+                changed = True
+            if sample and (restore or self.sent.get(key) is not sample):
+                self.send(base + "/state", {**sample.values, "timestamp": sample.timestamp}, False)
+        if changed or now >= self.heartbeat:
+            self.send(cfg.base + "/gateway/state", {**status, "timestamp": timestamp()}, False)
+            self.heartbeat = now + cfg.interval
+        if restore:
+            self.send(cfg.base + "/status", "online", True)
+        self.sent = current
+
+
+def run(cfg: Settings, stop: Event) -> None:
+    latest = Latest()
+    workers = [
+        Thread(target=collect, args=(key, cfg, latest, stop), name=key, daemon=True)
+        for key in READERS
+    ]
+    broker = Broker(cfg)
+    publisher = Publisher(cfg, broker.send)
+    for worker in workers:
+        worker.start()
+    try:
+        broker.start()
+        while not stop.wait(0.25):
+            if any(not worker.is_alive() for worker in workers):
+                raise RuntimeError("USB worker stopped unexpectedly")
+            if broker.client.is_connected():
+                restore = broker.restore.is_set()
+                if restore:
+                    broker.restore.clear()
                 try:
-                    await asyncio.to_thread(driver.close)
-                except Exception:
-                    LOG.exception("Failed to close %s sensor", name)
-                await self._publish_availability(name, "offline")
-            if not self._stop.is_set():
-                try:
-                    await asyncio.wait_for(self._stop.wait(), timeout=backoff.next())
-                except TimeoutError:
-                    pass
-
-    async def run(self) -> None:
-        await self.mqtt.start()
-        try:
-            await self.republish()
-            workers = [
-                asyncio.create_task(self._sensor_worker("omron", self.omron_factory)),
-                asyncio.create_task(self._sensor_worker("co2mini", self.co2mini_factory)),
-            ]
-            try:
-                await self._stop.wait()
-            finally:
-                for worker in workers:
-                    worker.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
-        finally:
-            await self.mqtt.stop()
-
-    async def stop(self) -> None:
-        self._stop.set()
+                    publisher.sync(latest, restore)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    logging.warning("publish failed: %s", exc)
+                    broker.restore.set()
+                    stop.wait(1)
+    finally:
+        stop.set()
+        broker.close()
+        for worker in workers:
+            worker.join(3)
