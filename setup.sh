@@ -11,7 +11,7 @@ user=$(id -un)
 
 fail() { echo "$*" >&2; exit 1; }
 [[ $EUID != 0 ]] || fail "Run ./setup.sh as your login user, without sudo."
-for tool in python3 openssl docker systemctl systemd-run loginctl udevadm sudo getent; do
+for tool in python3 systemctl systemd-run loginctl udevadm sudo getent; do
     command -v "$tool" >/dev/null || fail "Missing command: $tool (see README.md)"
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || fail "Python >= 3.11 required"
@@ -25,16 +25,16 @@ fi
 if [[ -f $units/$unit ]] && ! cmp -s "packaging/systemd/user/$unit" "$units/$unit"; then
     fail "Review the existing custom unit at $units/$unit before replacing it."
 fi
-docker compose config -q
-docker info >/dev/null || fail "Start Docker and grant this login user access first."
-systemctl is-enabled --quiet docker.service || fail "Enable docker.service for startup at boot."
+if [[ ! -f .env || -L .env ]]; then
+    fail "Create .env from .env.example and configure your Home Assistant MQTT broker first."
+fi
+chmod 600 .env
 
 if [[ ! -x .venv/bin/python ]]; then
     python3 -m venv .venv
 fi
 .venv/bin/python -m pip install .
-sh packaging/init-mqtt.sh --reuse
-docker compose up -d mosquitto
+.venv/bin/python packaging/verify_mqtt.py --connect-only
 
 sudo -v
 getent group nauka-sensors >/dev/null || sudo groupadd --system nauka-sensors

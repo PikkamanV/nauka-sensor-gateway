@@ -6,11 +6,11 @@ from datetime import datetime
 from queue import Empty, Queue
 from time import monotonic, time
 
-import paho.mqtt.client as mqtt
-from dotenv import dotenv_values
+from dotenv import load_dotenv
 
 from nauka_sensor_gateway.config import Settings
 from nauka_sensor_gateway.ha.discovery import discovery
+from nauka_sensor_gateway.mqtt import make_client
 
 
 def check(cfg: Settings, sensors: list[str], messages: Queue) -> None:
@@ -64,29 +64,57 @@ def check(cfg: Settings, sensors: list[str], messages: Queue) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sensor", choices=["omron", "co2mini"])
+    parser.add_argument("--connect-only", action="store_true")
     args = parser.parse_args()
-    settings = dotenv_values(".env", interpolate=False)
-    cfg = Settings(
-        interval=int(settings.get("NAUKA_POLL_INTERVAL_SECONDS") or 10),
-        expiry=int(settings.get("NAUKA_EXPIRE_AFTER_SECONDS") or 60),
-    )
-    creds = dotenv_values(".env.homeassistant", interpolate=False)
+    try:
+        with open(".env") as env:
+            load_dotenv(stream=env, interpolate=False)
+        cfg = Settings.load()
+        client = make_client(cfg)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    if not cfg.user or not cfg.password:
+        parser.error("Set NAUKA_MQTT_USERNAME and NAUKA_MQTT_PASSWORD for Home Assistant.")
     messages: Queue = Queue()
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.username_pw_set(creds["MQTT_USERNAME"], creds["MQTT_PASSWORD"])
+    sensors = [args.sensor] if args.sensor else ["omron", "co2mini"]
+    topics = [topic for topic, _ in discovery(cfg)]
+    topics += [cfg.base + "/status", cfg.base + "/gateway/state"]
+    topics += [f"{cfg.base}/{sensor}/{kind}" for sensor in sensors for kind in ("state", "status")]
 
     def connected(client, userdata, flags, reason, properties):
         if reason.is_failure:
             messages.put(f"MQTT connection refused: {reason}")
-            return
-        client.subscribe([(cfg.base + "/#", 1), (cfg.prefix + "/device/+/config", 1)])
+        elif args.connect_only:
+            messages.put(None)
+        else:
+            client.subscribe([(topic, 1) for topic in topics])
+
+    def subscribed(client, userdata, mid, reasons, properties):
+        if any(reason.is_failure for reason in reasons):
+            messages.put(
+                "Subscription refused. Check read permissions for gateway and Discovery topics."
+            )
 
     client.on_connect = connected
+    client.on_subscribe = subscribed
     client.on_message = lambda client, userdata, message: messages.put(message)
-    client.connect("127.0.0.1", 1883)
+    client.connect_timeout = 5
+    try:
+        client.connect(cfg.host, cfg.port)
+    except OSError as exc:
+        parser.error(f"MQTT {cfg.host}:{cfg.port}: {exc}")
     client.loop_start()
     try:
-        check(cfg, [args.sensor] if args.sensor else ["omron", "co2mini"], messages)
+        if args.connect_only:
+            try:
+                error = messages.get(timeout=8)
+            except Empty:
+                raise SystemExit("MQTT connection timed out") from None
+            if error:
+                raise SystemExit(error)
+            print(f"OK: MQTT {cfg.host}:{cfg.port}")
+        else:
+            check(cfg, sensors, messages)
     finally:
         client.disconnect()
         client.loop_stop()

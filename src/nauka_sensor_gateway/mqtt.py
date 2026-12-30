@@ -8,19 +8,25 @@ import paho.mqtt.client as mqtt
 from .config import Settings
 
 
+def make_client(cfg: Settings, client_id: str = "") -> mqtt.Client:
+    """Use an independent, broker-assigned ID for diagnostic connections."""
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+    if cfg.user:
+        client.username_pw_set(cfg.user, cfg.password)
+    if cfg.tls:
+        client.tls_set(ca_certs=cfg.ca or None)
+    return client
+
+
 class Broker:
     def __init__(self, cfg: Settings):
         self.cfg = cfg
         self.restore = threading.Event()
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="nauka-v2-" + cfg.gateway)
+        client = make_client(cfg, "nauka-v2-" + cfg.gateway)
         self.client = client
         client.enable_logger()
         client.reconnect_delay_set(1, 60)
         client.max_queued_messages_set(16)
-        if cfg.user:
-            client.username_pw_set(cfg.user, cfg.password)
-        if cfg.tls:
-            client.tls_set(ca_certs=cfg.ca or None)
         client.will_set(cfg.base + "/status", "offline", qos=1, retain=True)
         client.on_connect = self.connected
         client.on_message = self.message

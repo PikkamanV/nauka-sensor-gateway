@@ -5,39 +5,51 @@ Python 3.11 以上、Linux の sysfs、ttyUSB、hidraw を使用します。片�
 
 ## 新しいホストへの導入
 
-ホストごとにローカルの Mosquitto を 1 台起動し、ゲートウェイを systemd ユーザーサービスとして登録します。
-Home Assistant は後から接続できます。既存ホストの秘密情報をコピーする必要はありません。
+ゲートウェイから Home Assistant 側の Mosquitto に直接接続します。ゲートウェイ側に
+Docker、ブローカー、プロキシは不要です。ゲートウェイへの受信ポートも開放しません。
 
-### 1. 前提条件
+### 1. Home Assistant 側の準備
 
-- systemd と udev を使用する Linux、ftdi_sio モジュール、Python 3.11 以上と venv、Bash、OpenSSL、Git、sudo
-- 起動時に有効な Docker Engine（docker.service）と Docker Compose v2 以降
-- sudo と Docker を使用でき、`systemctl --user` が使える一般ユーザー。起動時にホームディレクトリが利用できること
-- ホストの `127.0.0.1:1883` が空いていること。初回は Python パッケージとコンテナイメージを取得します
-
-Debian 12 以降や Ubuntu 24.04 以降では、基本ツールを次のように用意できます。
-
-```sh
-sudo apt update
-sudo apt install git python3-venv openssl kmod
-```
-
-Docker が未導入の場合は [Debian](https://docs.docker.com/engine/install/debian/) または
-[Ubuntu](https://docs.docker.com/engine/install/ubuntu/) の手順で Compose プラグインも導入してください。
-`docker info` と `docker compose version` が一般ユーザーで成功することを確認します。
-Docker グループへの追加はホストの管理者相当の権限を付与するため、自動化していません。
+1. [Mosquitto broker アプリ](https://github.com/home-assistant/addons/blob/master/mosquitto/DOCS.md#how-to-use)
+   を起動し、MQTT 統合をそのブローカーに接続します。Discovery を有効にします。
+2. Home Assistant の「設定 → People → Users」で専用の一般ユーザー（例 `nauka`）を作成します。
+   Users が見えない場合はプロフィールで詳細モードを有効にします。
+   `homeassistant` と `addons` は予約名です。管理者権限は不要です。
+3. ゲートウェイからブローカーの TCP 1883 番に到達できることを確認します。
+   TLS 無効時はパスワードと計測値が平文で流れるため、信頼できる LAN 内で使用してください。
 
 ### 2. クローンとセットアップ
 
+systemd、udev、ftdi_sio、Python 3.11 以上、Bash と sudo が必要です。
+起動時にホームディレクトリが利用でき、`systemctl --user` が使える一般ユーザーで実行します。
+Debian 12 以降や Ubuntu 24.04 以降での例です。
+
 ```sh
+sudo apt update
+sudo apt install git python3-venv kmod
 git clone https://github.com/PikkamanV/nauka-sensor-gateway.git
 cd nauka-sensor-gateway
+install -m 600 .env.example .env  # 新規導入時のみ
+```
+
+`.env` をエディターで開き、次の項目を設定します。IP アドレスは Home Assistant ホストに合わせてください。
+複数のゲートウェイを使う場合は、ホストごとに異なる `NAUKA_GATEWAY_ID` を設定します。
+
+```dotenv
+NAUKA_MQTT_HOST=192.168.100.107
+NAUKA_MQTT_PORT=1883
+NAUKA_MQTT_TLS=0
+NAUKA_MQTT_USERNAME=nauka
+NAUKA_MQTT_PASSWORD=専用ユーザーに設定したパスワード
+```
+
+```sh
 ./setup.sh
 ```
 
-`./setup.sh` は一般ユーザーで実行します。必要な箇所で sudo 認証を求めます。
-仮想環境の作成、パッケージの導入、認証情報の生成、Mosquitto の起動、USB グループ・udev・
-OMRON ドライバーの登録、ログイン前の自動起動設定まで行います。チェックアウトはそのまま残してください。
+仮想環境とパッケージを導入し、ブローカーへの接続と認証を確認してから、
+USB グループ、udev、OMRON ドライバー、ログイン前の自動起動を設定します。
+必要な箇所で sudo 認証を求めます。チェックアウトはそのまま残してください。
 
 初回に USB グループ反映の案内が出たら、作業を保存してホストを再起動してください。
 その場合はゲートウェイを自動起動に登録し、初回起動を再起動後に行います。
@@ -53,13 +65,21 @@ cd nauka-sensor-gateway  # 再ログイン後、clone した親ディレクト�
 1 台だけ使う場合は `./verify.sh --sensor omron` または `./verify.sh --sensor co2mini` を実行します。
 自動起動、USB 検出状況、Discovery、online 状態を確認し、各対象から時刻の異なる新しい配信を
 2 回受け取ると成功します。既定の待機上限は 45 秒です。起動直後に失敗した場合は
-`journalctl --user -b -u nauka-sensor-gateway` と `docker compose logs --tail 30 mosquitto` を確認します。
+`journalctl --user -b -u nauka-sensor-gateway` と Home Assistant 側の Mosquitto ログを確認します。
 
 更新時は同じディレクトリで `git pull --ff-only`、`./setup.sh`、`./verify.sh` の順に実行します。
-既存の自動生成済み認証情報とブローカーのデータを再利用し、ゲートウェイを再起動します。
-認証ファイルが片方だけ残っている場合は、欠けたファイルをバックアップから復元してください。
-複数ホストを同じ MQTT ブローカーに集約する場合は、下記の手動設定でホストごとに
-`NAUKA_GATEWAY_ID` を変え、ブローカーの ACL も合わせてください。
+セットアップは既存の `.env` の内容を保持します。認証だけを確認する場合は
+`.venv/bin/python packaging/verify_mqtt.py --connect-only` を使います。
+独自の ACL を使用する場合は、ゲートウェイの配信権限と起動通知の購読権限に加え、
+検証のために当該ゲートウェイの state、status、Discovery 設定の購読を許可してください。
+
+### 旧ローカルブローカーからの移行
+
+既存の `.env` を編集して接続先と認証情報を変更します。以前の `.env.homeassistant` は使用しません。
+既存の `NAUKA_GATEWAY_ID` は維持できます。新しい接続先で配信を確認してから、
+以前のゲートウェイ専用 Mosquitto と LAN プロキシを停止します。
+ゲートウェイ側に追加した UFW 受信ルールは `sudo ufw status numbered` で該当する番号を確認し、
+`sudo ufw delete 番号` で削除できます。
 
 ## 手動導入と実機の単独確認
 
@@ -107,30 +127,9 @@ sudo systemctl enable --now nauka-omron-driver
 .venv/bin/nauka-sensor-gateway read --sensor co2mini
 ```
 
-## 同じホストで Mosquitto を使う場合
-
-Docker Compose と OpenSSL を使います。初回のみ、リポジトリ直下で次を実行します。
-
-```sh
-sh packaging/init-mqtt.sh
-docker compose up -d mosquitto
-docker compose ps
-```
-
-初期化スクリプトはゲートウェイ用の `.env` と Home Assistant 用の `.env.homeassistant` を
-権限 600 で作成します。既存ファイルがある場合は中止します。どちらも秘密情報として保管してください。
-パスワードのハッシュと保持メッセージは Docker の broker-data ボリュームに保存します。
-`docker compose down -v` はこのデータも削除します。
-
-ホストの公開ポートは `127.0.0.1:1883` です。別ホストや別ネットワークのコンテナからは
-このアドレスを使えません。匿名接続は無効で、ゲートウェイ ID は default、Discovery プレフィックスは
-homeassistant を想定しています。変更時は `packaging/mosquitto/acl` も合わせて編集し、
-`docker compose restart mosquitto` で反映します。ログは `docker compose logs --tail 50 mosquitto` で確認できます。
-ゲートウェイ本体は別途起動します。
-
 ## 起動と設定
 
-外部ブローカーを使う場合は `.env.example` を `.env` にコピーし、接続先と認証情報を設定します。
+単独で動かす場合も上記の `.env` を使用します。
 `--env-file` よりプロセスの環境変数が優先されます。
 
 ```sh
